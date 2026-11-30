@@ -1,46 +1,104 @@
-# Serveur de supervision, version 1 : accepte plusieurs connexions TCP
-# (un thread par agent) et affiche les lignes reçues.
+# Serveur de supervision : reçoit les mesures de plusieurs agents en TCP
+# (un thread par agent), applique le protocole et enregistre en base.
 # Responsable : Aymen BARGHA
+import logging
 import socket
 import threading
 
+import psycopg2
+
+from bdd import bdd
 from commun import config
-from commun.protocole import TAILLE_MAX
+from commun.protocole import (TAILLE_MAX, ErreurProtocole, decoder, encoder,
+                              message_erreur, message_ok)
+from serveur import auth_agents
+
+# Journal : affiché dans la console et enregistré dans serveur.log
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s %(levelname)s %(message)s",
+    handlers=[logging.StreamHandler(), logging.FileHandler("serveur.log", encoding="utf-8")],
+)
+journal = logging.getLogger("serveur")
+
+
+def envoyer(conn, message):
+    # Envoie un dictionnaire à l'agent, encodé selon le protocole
+    conn.sendall(encoder(message))
+
+
+def traiter_message(message, etat):
+    # Traite un message déjà vérifié par decoder.
+    # etat contient "identifiant" et "agent_id" de cette connexion (None avant l'AUTH).
+    # Lève ErreurProtocole si quelque chose ne va pas.
+    if message["type"] == "AUTH":
+        if etat["agent_id"] is not None:
+            raise ErreurProtocole(400, "agent déjà authentifié sur cette connexion")
+        # Lève ErreurProtocole(401) si mauvais secret, (409) si déjà connecté
+        etat["agent_id"] = auth_agents.authentifier(message["agent"], message["secret"])
+        etat["identifiant"] = message["agent"]
+        journal.info("%s authentifié", etat["identifiant"])
+
+    elif message["type"] == "MESURE":
+        if etat["agent_id"] is None:
+            raise ErreurProtocole(403, "authentification requise")
+        try:
+            bdd.ajouter_mesure(etat["agent_id"], message["cpu"], message["ram"], message["disque"])
+        except psycopg2.OperationalError:
+            raise ErreurProtocole(503, "base de données indisponible") from None
+
+    else:
+        # OK et ERREUR sont des réponses du serveur, un agent ne doit pas les envoyer
+        raise ErreurProtocole(400, "type de message non accepté par le serveur")
 
 
 def gerer_agent(conn, adresse):
     # Tourne dans un thread à part : s'occupe d'un seul agent
-    print("Connexion de", adresse)
+    nom = adresse[0] + ":" + str(adresse[1])
+    journal.info("Connexion de %s", nom)
     conn.settimeout(60)
-    # makefile permet de lire la socket ligne par ligne, comme un fichier texte
     fichier = conn.makefile("r", encoding="utf-8", newline="\n")
+    etat = {"identifiant": None, "agent_id": None}
     try:
         while True:
             ligne = fichier.readline(TAILLE_MAX + 1)
             if ligne == "":
-                # Ligne vide = l'agent a fermé la connexion
                 break
-            print(adresse, "->", ligne.strip())
+            if len(ligne) > TAILLE_MAX:
+                # Message trop long : on refuse et on coupe, pour protéger le serveur
+                envoyer(conn, message_erreur(400, "message trop long"))
+                break
+            try:
+                message = decoder(ligne)
+                traiter_message(message, etat)
+                envoyer(conn, message_ok())
+            except ErreurProtocole as erreur:
+                journal.warning("%s : erreur %d (%s)", etat["identifiant"] or nom,
+                                erreur.code, erreur.message)
+                envoyer(conn, message_erreur(erreur.code, erreur.message))
+                # 401 et 409 : on ferme la connexion
+                if erreur.code in (401, 409):
+                    break
     except socket.timeout:
-        print(adresse, ": rien reçu depuis 60 s")
+        journal.info("%s : rien reçu depuis 60 s, connexion fermée", etat["identifiant"] or nom)
     except OSError:
-        print(adresse, ": connexion coupée")
+        journal.info("%s : connexion coupée", etat["identifiant"] or nom)
     finally:
+        # Libère l'identifiant pour qu'il puisse se reconnecter plus tard
+        if etat["identifiant"] is not None:
+            auth_agents.deconnecter(etat["identifiant"])
         fichier.close()
         conn.close()
-        print("Déconnexion de", adresse)
+        journal.info("Déconnexion de %s", etat["identifiant"] or nom)
 
 
 def main():
-    # AF_INET = IPv4, SOCK_STREAM = TCP
     serveur = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    # Permet de relancer le serveur tout de suite sans attendre que le port se libère
     serveur.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     serveur.bind((config.SERVEUR_HOTE, config.SERVEUR_PORT))
     serveur.listen()
-    # Sous Windows, accept() bloque Ctrl+C : on se réveille toutes les secondes
     serveur.settimeout(1.0)
-    print("Serveur en écoute sur le port", config.SERVEUR_PORT)
+    journal.info("Serveur en écoute sur le port %d", config.SERVEUR_PORT)
 
     try:
         while True:
@@ -48,11 +106,10 @@ def main():
                 conn, adresse = serveur.accept()
             except socket.timeout:
                 continue
-            # Un thread par agent ; daemon=True : il s'arrête avec le programme
             fil = threading.Thread(target=gerer_agent, args=(conn, adresse), daemon=True)
             fil.start()
     except KeyboardInterrupt:
-        print("Arrêt du serveur")
+        journal.info("Arrêt du serveur")
     finally:
         serveur.close()
 
