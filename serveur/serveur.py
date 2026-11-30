@@ -35,7 +35,10 @@ def traiter_message(message, etat):
         if etat["agent_id"] is not None:
             raise ErreurProtocole(400, "agent déjà authentifié sur cette connexion")
         # Lève ErreurProtocole(401) si mauvais secret, (409) si déjà connecté
-        etat["agent_id"] = auth_agents.authentifier(message["agent"], message["secret"])
+        try:
+            etat["agent_id"] = auth_agents.authentifier(message["agent"], message["secret"])
+        except psycopg2.OperationalError:
+            raise ErreurProtocole(503, "base de données indisponible") from None
         etat["identifiant"] = message["agent"]
         journal.info("%s authentifié", etat["identifiant"])
 
