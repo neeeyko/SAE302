@@ -103,7 +103,14 @@ d'autres machines puissent se connecter.
 
 **Agent**
 
-*À compléter par Bilel.*
+L'agent relève le CPU, la RAM et le disque toutes les 10 secondes et les envoie au serveur.
+
+```bash
+python -m agent.agent --id pc-01 --secret LE_SECRET
+```
+
+Arguments : `--id` et `--secret` (obligatoires), `--serveur` (défaut 127.0.0.1), `--port` (défaut 9000), `--intervalle` (défaut 10 s).
+Si la connexion est perdue, l'agent réessaie toutes les 5 secondes. Ctrl+C pour l'arrêter.
 
 **Interface web**
 
