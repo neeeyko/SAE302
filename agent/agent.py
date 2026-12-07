@@ -1,10 +1,11 @@
 # Agent de supervision : relève le CPU, la RAM et le disque de la machine
-# et s'authentifie auprès du serveur
+# et envoie les mesures au serveur
 # Responsable : Bilel MEZRARE
 import argparse
 import os
 import socket
 import sys
+import time
 
 import psutil
 
@@ -80,10 +81,29 @@ def connecter(args):
     raise ConnectionError(str(reponse.get("code")) + " " + str(reponse.get("message")))
 
 
-# Test provisoire de l'étape 3 : se connecte, s'authentifie puis s'arrête
+def envoyer_mesures(sock, fichier, intervalle):
+    # Relève les mesures, les envoie au serveur, lit la réponse, et recommence
+    while True:
+        mesures = relever_mesures()
+        message = {
+            "type": "MESURE",
+            "cpu": mesures["cpu"],
+            "ram": mesures["ram"],
+            "disque": mesures["disque"],
+        }
+        sock.sendall(protocole.encoder(message))
+        reponse = lire_reponse(fichier)
+        if reponse.get("type") == "ERREUR":
+            print("erreur du serveur :", reponse.get("code"), reponse.get("message"))
+        else:
+            print("mesure envoyée :", mesures)
+        # cpu_percent a déjà pris 1 s, on attend le reste de l'intervalle
+        time.sleep(max(intervalle - 1, 0))
+
+
+# Test provisoire de l'étape 4 : se connecte puis envoie les mesures en boucle
 if __name__ == "__main__":
     args = lire_arguments()
     sock, fichier = connecter(args)
-    print("authentifié auprès du serveur en tant que", args.id)
-    fichier.close()
-    sock.close()
+    print("connecté au serveur en tant que", args.id)
+    envoyer_mesures(sock, fichier, args.intervalle)
