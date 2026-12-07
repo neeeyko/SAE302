@@ -8,8 +8,11 @@ import psutil
 
 
 def relever_mesures():
-    # Racine du disque principal : C:\ sous Windows, / sous Linux
-    racine = os.path.abspath(os.sep)
+    # Disque système : C:\ sous Windows (variable SystemDrive), / sous Linux
+    if os.name == "nt":
+        racine = os.environ.get("SystemDrive", "C:") + "\\"
+    else:
+        racine = "/"
     # cpu_percent mesure l'utilisation du processeur pendant 1 seconde
     cpu = psutil.cpu_percent(interval=1)
     ram = psutil.virtual_memory().percent
