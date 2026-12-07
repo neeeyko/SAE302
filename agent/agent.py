@@ -1,10 +1,14 @@
 # Agent de supervision : relève le CPU, la RAM et le disque de la machine
+# et s'authentifie auprès du serveur
 # Responsable : Bilel MEZRARE
 import argparse
 import os
-import time
+import socket
+import sys
 
 import psutil
+
+from commun import protocole
 
 
 def relever_mesures():
@@ -31,11 +35,55 @@ def lire_arguments():
     return analyseur.parse_args()
 
 
-# Test provisoire de l'étape 2 : affiche les réglages puis les mesures en boucle
+def lire_reponse(fichier):
+    # Lit une ligne envoyée par le serveur et la transforme en dictionnaire
+    ligne = fichier.readline(protocole.TAILLE_MAX + 1)
+    if ligne == "":
+        # Une ligne vide veut dire que le serveur a fermé la connexion
+        raise ConnectionError("le serveur a fermé la connexion")
+    try:
+        # decoder vérifie que la réponse respecte le protocole (OK ou ERREUR)
+        return protocole.decoder(ligne)
+    except protocole.ErreurProtocole:
+        raise ConnectionError("réponse illisible du serveur")
+
+
+def connecter(args):
+    # Ouvre la connexion TCP, envoie l'AUTH et vérifie la réponse du serveur
+    sock = socket.create_connection((args.serveur, args.port), timeout=10)
+    fichier = sock.makefile("r", encoding="utf-8", newline="\n")
+    try:
+        message = {"type": "AUTH", "agent": args.id, "secret": args.secret}
+        sock.sendall(protocole.encoder(message))
+        reponse = lire_reponse(fichier)
+    except OSError:
+        # L'envoi ou la lecture a échoué : on ferme avant de signaler l'erreur
+        fichier.close()
+        sock.close()
+        raise
+
+    if reponse.get("type") == "OK":
+        return sock, fichier
+
+    # Le serveur a refusé : on ferme la connexion
+    fichier.close()
+    sock.close()
+    if reponse.get("code") == 401:
+        # Mauvais identifiant ou mauvais secret : réessayer ne sert à rien
+        print("secret refusé : vérifie --id et --secret")
+        sys.exit(1)
+    if reponse.get("code") == 400:
+        # Identifiant mal formé (accents, espaces, trop long) : réessayer ne sert à rien
+        print("identifiant refusé par le serveur :", reponse.get("message"))
+        sys.exit(1)
+    # Autre erreur (409 agent déjà connecté, 503...) : on pourra réessayer
+    raise ConnectionError(str(reponse.get("code")) + " " + str(reponse.get("message")))
+
+
+# Test provisoire de l'étape 3 : se connecte, s'authentifie puis s'arrête
 if __name__ == "__main__":
     args = lire_arguments()
-    print("agent", args.id, "-> serveur", args.serveur, "port", args.port)
-    while True:
-        print(relever_mesures())
-        # cpu_percent a déjà pris 1 s, on attend le reste de l'intervalle
-        time.sleep(max(args.intervalle - 1, 0))
+    sock, fichier = connecter(args)
+    print("authentifié auprès du serveur en tant que", args.id)
+    fichier.close()
+    sock.close()
