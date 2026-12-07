@@ -1,6 +1,9 @@
 # Agent de supervision : relève le CPU, la RAM et le disque de la machine
-# et envoie les mesures au serveur
+# et envoie les mesures au serveur, avec reconnexion automatique
 # Responsable : Bilel MEZRARE
+#
+# Lancement, depuis la racine du dépôt :
+#   python -m agent.agent --id pc-01 --secret LE_SECRET
 import argparse
 import os
 import socket
@@ -10,6 +13,9 @@ import time
 import psutil
 
 from commun import protocole
+
+# Secondes d'attente avant de retenter une connexion
+DELAI_RECONNEXION = 5
 
 
 def relever_mesures():
@@ -101,9 +107,31 @@ def envoyer_mesures(sock, fichier, intervalle):
         time.sleep(max(intervalle - 1, 0))
 
 
-# Test provisoire de l'étape 4 : se connecte puis envoie les mesures en boucle
-if __name__ == "__main__":
+def main():
     args = lire_arguments()
-    sock, fichier = connecter(args)
-    print("connecté au serveur en tant que", args.id)
-    envoyer_mesures(sock, fichier, args.intervalle)
+    # Boucle de reconnexion : si la connexion tombe, on attend puis on recommence
+    while True:
+        sock = None
+        fichier = None
+        try:
+            sock, fichier = connecter(args)
+            print("connecté au serveur en tant que", args.id)
+            envoyer_mesures(sock, fichier, args.intervalle)
+        except (OSError, ConnectionError) as erreur:
+            print("connexion perdue (" + str(erreur) + "), nouvel essai dans", DELAI_RECONNEXION, "s")
+        finally:
+            # Dans tous les cas, on ferme proprement ce qui a été ouvert
+            if fichier is not None:
+                fichier.close()
+            if sock is not None:
+                sock.close()
+        # Connexion fermée : on attend avant de réessayer
+        time.sleep(DELAI_RECONNEXION)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except KeyboardInterrupt:
+        # Ctrl+C : on quitte sans message d'erreur
+        print("Agent arrêté")
