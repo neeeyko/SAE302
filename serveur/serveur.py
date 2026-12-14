@@ -45,6 +45,10 @@ def traiter_message(message, etat):
     elif message["type"] == "MESURE":
         if etat["agent_id"] is None:
             raise ErreurProtocole(403, "authentification requise")
+        
+        # Actualiser l'heure du dernier message reçu de l'agent
+        auth_agents.actualiser_dernier_message(etat["identifiant"])
+
         try:
             bdd.ajouter_mesure(etat["agent_id"], message["cpu"], message["ram"], message["disque"])
         except psycopg2.OperationalError:
@@ -59,7 +63,8 @@ def gerer_agent(conn, adresse):
     # Tourne dans un thread à part : s'occupe d'un seul agent
     nom = adresse[0] + ":" + str(adresse[1])
     journal.info("Connexion de %s", nom)
-    conn.settimeout(60)
+    # Fermer la connexion si l'agent reste silencieux trop longtemps
+    conn.settimeout(config.DELAI_HORS_LIGNE)
     fichier = conn.makefile("r", encoding="utf-8", newline="\n")
     etat = {"identifiant": None, "agent_id": None}
     try:
@@ -83,7 +88,7 @@ def gerer_agent(conn, adresse):
                 if erreur.code in (401, 409):
                     break
     except socket.timeout:
-        journal.info("%s : rien reçu depuis 60 s, connexion fermée", etat["identifiant"] or nom)
+        journal.info("%s : rien reçu depuis %d s, connexion fermée", etat["identifiant"] or nom, config.DELAI_HORS_LIGNE)
     except OSError:
         journal.info("%s : connexion coupée", etat["identifiant"] or nom)
     finally:
